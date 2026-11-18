@@ -1,7 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <list>
+#include <map>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "lob/event_handler.hpp"
@@ -53,9 +57,27 @@ public:
     std::vector<LevelInfo> depth(Side side, std::size_t maxLevels) const;
 
 private:
+    struct Order {
+        OrderId id;
+        Side side;
+        Price price;
+        Quantity quantity; // open (unfilled) quantity
+    };
+
+    // All orders at one price, oldest at the front.
+    using OrderList = std::list<Order>;
+
     EventHandler& handler_;
 
-    // TODO: book state
+    // Bids sorted high to low, asks low to high, so begin() is always the best price.
+    std::map<Price, OrderList, std::greater<Price>> bids_;
+    std::map<Price, OrderList> asks_;
+
+    // Every open order by id, pointing at where it sits inside its level.
+    std::unordered_map<OrderId, OrderList::iterator> orders_;
+
+    void rest(OrderId id, Side side, Price price, Quantity quantity);
+    static Quantity levelQuantity(const OrderList& level);
 };
 
 } // namespace lob
