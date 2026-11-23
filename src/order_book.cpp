@@ -1,25 +1,136 @@
 #include "lob/order_book.hpp"
 
+#include <algorithm>
+
 namespace lob {
 
-OrderBook::OrderBook(EventHandler& handler) : handler_(handler) {
-    (void)handler_; // remove once matching calls handler_.onTrade()
-}
+OrderBook::OrderBook(EventHandler& handler) : handler_(handler) {}
 
 Result OrderBook::addLimit(OrderId id, Side side, Price price, Quantity quantity, TimeInForce tif) {
+    if (Result result = validate(id, quantity); result != Result::Ok) {
+        return result;
+    }
+
+    Quantity remaining = matchIncoming(id, side, price, quantity);
+
+    if (remaining > 0 && tif == TimeInForce::GoodTillCancel) {
+        rest(id, side, price, remaining);
+    }
+    return Result::Ok;
+}
+
+Result OrderBook::addMarket(OrderId id, Side side, Quantity quantity) {
+    if (Result result = validate(id, quantity); result != Result::Ok) {
+        return result;
+    }
+
+    // no limit, and whatever's left just gets dropped
+    matchIncoming(id, side, std::nullopt, quantity);
+    return Result::Ok;
+}
+
+Result OrderBook::cancel(OrderId id) {
+    auto found = orders_.find(id);
+    if (found == orders_.end()) {
+        return Result::UnknownOrderId;
+    }
+
+    OrderList::iterator orderIt = found->second;
+    const Price price = orderIt->price; // read before erasing, orderIt is dead after
+
+    auto removeFrom = [&](auto& levels) {
+        auto levelIt = levels.find(price);
+        levelIt->second.erase(orderIt);
+        if (levelIt->second.empty()) {
+            levels.erase(levelIt);
+        }
+    };
+
+    if (orderIt->side == Side::Buy) {
+        removeFrom(bids_);
+    } else {
+        removeFrom(asks_);
+    }
+    orders_.erase(found);
+    return Result::Ok;
+}
+
+Result OrderBook::modify(OrderId id, Price newPrice, Quantity newQuantity) {
+    auto found = orders_.find(id);
+    if (found == orders_.end()) {
+        return Result::UnknownOrderId;
+    }
+    if (newQuantity == 0) {
+        return Result::InvalidQuantity;
+    }
+
+    Order& order = *found->second;
+
+    // same price and not bigger: change in place, keeps queue position
+    if (newPrice == order.price && newQuantity <= order.quantity) {
+        order.quantity = newQuantity;
+        return Result::Ok;
+    }
+
+    // anything else goes to the back of the queue
+    const Side side = order.side; // copy, cancel() destroys order
+    cancel(id);
+    return addLimit(id, side, newPrice, newQuantity);
+}
+
+Result OrderBook::validate(OrderId id, Quantity quantity) const {
     if (quantity == 0) {
         return Result::InvalidQuantity;
     }
     if (orders_.contains(id)) {
         return Result::DuplicateOrderId;
     }
-
-    // TODO: match against the other side first (step 3)
-
-    if (tif == TimeInForce::GoodTillCancel) {
-        rest(id, side, price, quantity);
-    }
     return Result::Ok;
+}
+
+Quantity OrderBook::matchIncoming(OrderId id, Side side, std::optional<Price> limit,
+                                  Quantity quantity) {
+    if (side == Side::Buy) {
+        return match(asks_, id, side, limit, quantity);
+    }
+    return match(bids_, id, side, limit, quantity);
+}
+
+template <typename Levels>
+Quantity OrderBook::match(Levels& levels, OrderId takerId, Side takerSide,
+                          std::optional<Price> limit, Quantity remaining) {
+    while (remaining > 0 && !levels.empty()) {
+        auto levelIt = levels.begin();
+        const Price levelPrice = levelIt->first;
+
+        if (limit) {
+            const bool crosses =
+                takerSide == Side::Buy ? levelPrice <= *limit : levelPrice >= *limit;
+            if (!crosses) {
+                break;
+            }
+        }
+
+        OrderList& level = levelIt->second;
+        while (remaining > 0 && !level.empty()) {
+            Order& maker = level.front();
+            const Quantity fill = std::min(remaining, maker.quantity);
+
+            handler_.onTrade(Trade{maker.id, takerId, takerSide, levelPrice, fill});
+            remaining -= fill;
+            maker.quantity -= fill;
+
+            if (maker.quantity == 0) {
+                orders_.erase(maker.id); // before pop_front, maker dangles after
+                level.pop_front();
+            }
+        }
+
+        if (level.empty()) {
+            levels.erase(levelIt);
+        }
+    }
+    return remaining;
 }
 
 void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity) {
@@ -34,18 +145,6 @@ Quantity OrderBook::levelQuantity(const OrderList& level) {
         total += order.quantity;
     }
     return total;
-}
-
-Result OrderBook::addMarket(OrderId /*id*/, Side /*side*/, Quantity /*quantity*/) {
-    return Result::Ok; // TODO
-}
-
-Result OrderBook::cancel(OrderId /*id*/) {
-    return Result::UnknownOrderId; // TODO
-}
-
-Result OrderBook::modify(OrderId /*id*/, Price /*newPrice*/, Quantity /*newQuantity*/) {
-    return Result::UnknownOrderId; // TODO
 }
 
 std::optional<Price> OrderBook::bestBid() const {

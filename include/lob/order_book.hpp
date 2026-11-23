@@ -76,6 +76,13 @@ private:
     // Every open order by id, pointing at where it sits inside its level.
     std::unordered_map<OrderId, OrderList::iterator> orders_;
 
+    Result validate(OrderId id, Quantity quantity) const;
+    Quantity matchIncoming(OrderId id, Side side, std::optional<Price> limit, Quantity quantity);
+
+    template <typename Levels>
+    Quantity match(Levels& levels, OrderId takerId, Side takerSide, std::optional<Price> limit,
+                   Quantity remaining);
+
     void rest(OrderId id, Side side, Price price, Quantity quantity);
     static Quantity levelQuantity(const OrderList& level);
 };
