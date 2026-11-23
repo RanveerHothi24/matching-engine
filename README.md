@@ -40,7 +40,10 @@ CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) an
 - **Events go through a callback.** Matching reports trades to an `EventHandler` instead of returning a container, so the hot path does not need to allocate a result per order.
 - **One interface, several implementations.** The tests are typed, so every implementation of the book must pass exactly the same suite. This allows a simple reference book and an optimised book to be checked against each other.
 
-<!-- TODO: containers for price levels and the order index, and why. What I'd change for a real exchange. -->
+- **Price levels are a `std::map` per side** (bids use `std::greater`), so the best price is always `begin()` and adding or removing a level is O(log n).
+- **Orders at one price sit in a `std::list`**, which keeps them in arrival order and lets a cancelled order be removed from the middle in O(1).
+- **An `unordered_map` from order id to list iterator** finds any order in O(1) for cancel and modify. This works because list iterators stay valid when other orders are added or removed.
+- This is deliberately the simple version. Every order and level is its own heap allocation, which is bad for the cache. That's what M3 is for.
 
 ## Benchmarks
 
@@ -54,7 +57,7 @@ CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) an
 ## Roadmap
 
 - [x] **M0. Spec and scaffold.** Interface, behaviour tests, CMake, CI with sanitizers.
-- [ ] **M1. Reference book.** A straightforward implementation that passes every test. This becomes the correctness baseline.
+- [x] **M1. Reference book.** A straightforward implementation that passes every test. This becomes the correctness baseline.
 - [ ] **M2. Benchmark harness.** Deterministic order flow from a fixed seed (adds, cancels, modifies, marketable orders), per-operation latency percentiles and throughput.
 - [ ] **M3. Optimised book.** No allocation on the hot path, cache-friendly price levels, and a randomised differential test that checks it against the reference book on millions of operations.
 - [ ] **M4. Profile and write up.** `perf` and a flamegraph before and after, with the results and trade-offs in this README.
