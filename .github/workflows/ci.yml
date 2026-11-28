@@ -38,3 +38,8 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      # just checks the benchmark still runs, CI machines are too noisy for real numbers
+      - name: Benchmark smoke run
+        if: matrix.build_type == 'Release'
+        run: ./build/lob_bench --messages 200000

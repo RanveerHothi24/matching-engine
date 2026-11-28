@@ -13,6 +13,7 @@ endif()
 option(LOB_BUILD_TESTS "Build the unit tests" ON)
 option(LOB_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(LOB_WERROR "Treat compiler warnings as errors" OFF)
+option(LOB_BUILD_BENCHMARKS "Build the benchmark harness" ON)
 
 if(LOB_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
@@ -57,4 +58,11 @@ if(LOB_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(lob_tests)
+endif()
+
+# ---- Benchmarks -------------------------------------------------------------
+if(LOB_BUILD_BENCHMARKS)
+    add_executable(lob_bench bench/main.cpp bench/order_flow.cpp)
+    target_link_libraries(lob_bench PRIVATE lob::lob)
+    lob_set_warnings(lob_bench)
 endif()
