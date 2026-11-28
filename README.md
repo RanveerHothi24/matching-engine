@@ -47,18 +47,20 @@ CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) an
 
 ## Benchmarks
 
-<!-- TODO (M2/M3): fill in, with machine, compiler and flags. -->
+`./build/lob_bench` replays 1,000,000 seeded messages (50% limit, 35% cancel, 10% modify, 5% market) with the book held at a few thousand resting orders. Latency is per message after a 10% warm-up and includes about 26 ns of timer overhead. Figures are the median of three runs.
 
-| Implementation | p50 latency | p99 latency | p99.9 latency | Throughput (msgs/sec) |
+Machine: Intel Core i7-12700H, WSL2 Ubuntu 26.04, GCC 15.2, Release (-O3)
+
+| Implementation | Throughput | p50 | p99 | p99.9 |
 | --- | --- | --- | --- | --- |
-| Reference | | | | |
+| Reference (`std::map` + `std::list`) | 8.7 M msgs/sec | 138 ns | 379 ns | 658 ns |
 | Optimised | | | | |
 
 ## Roadmap
 
 - [x] **M0. Spec and scaffold.** Interface, behaviour tests, CMake, CI with sanitizers.
 - [x] **M1. Reference book.** A straightforward implementation that passes every test. This becomes the correctness baseline.
-- [ ] **M2. Benchmark harness.** Deterministic order flow from a fixed seed (adds, cancels, modifies, marketable orders), per-operation latency percentiles and throughput.
+- [x] **M2. Benchmark harness.** Deterministic order flow from a fixed seed (adds, cancels, modifies, marketable orders), per-operation latency percentiles and throughput.
 - [ ] **M3. Optimised book.** No allocation on the hot path, cache-friendly price levels, and a randomised differential test that checks it against the reference book on millions of operations.
 - [ ] **M4. Profile and write up.** `perf` and a flamegraph before and after, with the results and trade-offs in this README.
 - [ ] **Stretch.** Replay real exchange market data; move feed handling to its own thread behind a lock-free single-producer single-consumer queue.
