@@ -28,7 +28,7 @@ function(lob_set_warnings target)
 endfunction()
 
 # ---- Library ----------------------------------------------------------------
-add_library(lob src/order_book.cpp)
+add_library(lob src/order_book.cpp src/fast_order_book.cpp)
 add_library(lob::lob ALIAS lob)
 target_include_directories(lob PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 lob_set_warnings(lob)
@@ -52,7 +52,7 @@ if(LOB_BUILD_TESTS)
         FetchContent_MakeAvailable(googletest)
     endif()
 
-    add_executable(lob_tests tests/order_book_test.cpp)
+    add_executable(lob_tests tests/order_book_test.cpp tests/differential_test.cpp)
     target_link_libraries(lob_tests PRIVATE lob::lob GTest::gtest_main)
     lob_set_warnings(lob_tests)
 

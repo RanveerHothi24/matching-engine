@@ -1,45 +1,16 @@
 // Tests for the order book. These define the behaviour, so any implementation
 // has to pass all of them, including under ASan/UBSan.
 //
-// Typed so I can add the optimised book (M3) to Implementations later and run
-// the same suite against both.
+// Typed, so every book in Implementations runs the whole suite.
 
 #include <optional>
-#include <ostream>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "lob/fast_order_book.hpp"
 #include "lob/order_book.hpp"
-
-namespace lob {
-
-// So failed assertions print something readable.
-inline std::ostream& operator<<(std::ostream& os, Side side) {
-    return os << (side == Side::Buy ? "Buy" : "Sell");
-}
-
-inline std::ostream& operator<<(std::ostream& os, Result result) {
-    switch (result) {
-    case Result::Ok: return os << "Ok";
-    case Result::DuplicateOrderId: return os << "DuplicateOrderId";
-    case Result::InvalidQuantity: return os << "InvalidQuantity";
-    case Result::UnknownOrderId: return os << "UnknownOrderId";
-    }
-    return os << "Result(?)";
-}
-
-inline std::ostream& operator<<(std::ostream& os, const Trade& t) {
-    return os << "Trade{maker=" << t.makerId << ", taker=" << t.takerId << ", " << t.takerSide
-              << ", price=" << t.price << ", qty=" << t.quantity << "}";
-}
-
-inline std::ostream& operator<<(std::ostream& os, const LevelInfo& l) {
-    return os << "Level{price=" << l.price << ", qty=" << l.totalQuantity
-              << ", orders=" << l.orderCount << "}";
-}
-
-} // namespace lob
+#include "printers.hpp"
 
 namespace {
 
@@ -66,7 +37,7 @@ protected:
     const std::vector<Trade>& trades() const { return events.trades; }
 };
 
-using Implementations = ::testing::Types<lob::OrderBook>;
+using Implementations = ::testing::Types<lob::OrderBook, lob::FastOrderBook>;
 TYPED_TEST_SUITE(OrderBookTest, Implementations);
 
 // ---- Empty and resting books -------------------------------------------------

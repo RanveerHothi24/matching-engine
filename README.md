@@ -2,7 +2,7 @@
 
 A single-instrument limit order book and matching engine in C++20, built to measure per-order latency and then reduce it.
 
-> Status: in development. The behaviour spec and test suite are in place; the engine is being implemented.
+> Status: reference engine and benchmark done; optimised engine (M3) in progress.
 
 ## What it does
 
@@ -34,6 +34,11 @@ ctest --test-dir build-asan --output-on-failure
 
 CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) and Release.
 
+There are two kinds of test:
+
+- **Behaviour tests** (`tests/order_book_test.cpp`): 30 hand-written cases covering matching, priority, market and IOC orders, cancel, modify and rejections. They're typed, so every book implementation runs all of them.
+- **Differential test** (`tests/differential_test.cpp`): 1,000,000 random messages (4 seeds of 250,000) through the reference book and the optimised book, comparing results, trades and book state after every message and failing on the first difference. The messages include duplicate and unknown ids, zero quantities, far-away prices, and phases where the book drains to empty and fills back up to around 500 orders.
+
 ## Design
 
 - **Prices are integer ticks.** Floating point prices make equality checks and level lookups unreliable, so prices are stored as `int64_t` ticks and converted only at the edges.
@@ -47,7 +52,7 @@ CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) an
 
 ## Benchmarks
 
-`./build/lob_bench` replays 1,000,000 seeded messages (50% limit, 35% cancel, 10% modify, 5% market) with the book held at a few thousand resting orders. Latency is per message after a 10% warm-up and includes about 26 ns of timer overhead. Figures are the median of three runs.
+`./build/lob_bench` replays the same 1,000,000 seeded messages through both books and prints a table for each plus the speed-up (`--book reference` or `--book fast` runs just one). The flow is 50% limit, 35% cancel, 10% modify and 5% market, with the book held at a few thousand resting orders. Latency is per message after a 10% warm-up and includes about 26 ns of timer overhead. The harness repeats the latency run three times per book and reports the middle value of each percentile, since a single run can catch a noisy moment on the machine.
 
 Machine: Intel Core i7-12700H, WSL2 Ubuntu 26.04, GCC 15.2, Release (-O3)
 
