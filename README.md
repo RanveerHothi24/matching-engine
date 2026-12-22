@@ -71,27 +71,27 @@ Trade-offs:
 
 ## Benchmarks
 
-`./build/lob_bench` replays the same 1,000,000 seeded messages through both books and prints a table for each plus the speed-up (`--book reference` or `--book fast` runs just one). The flow is 50% limit, 35% cancel, 10% modify and 5% market, with the book held at a few thousand resting orders. Latency is per message after a 10% warm-up and includes about 26 ns of timer overhead. The harness repeats the latency run three times per book and reports the middle value of each percentile, since a single run can catch a noisy moment on the machine.
+`./build/lob_bench` replays the same 1,000,000 seeded messages through both books and prints a table for each plus the speed-up (`--book reference` or `--book fast` runs just one). The flow is 50% limit, 35% cancel, 10% modify and 5% market, with the book held at a few thousand resting orders. Latency is per message after a 10% warm-up and includes about 21 ns of timer overhead. The harness repeats the latency run three times per book and reports the middle value of each percentile, since a single run can catch a noisy moment on the machine.
 
 Machine: Intel Core i7-12700H, WSL2 Ubuntu 26.04, GCC 15.2, Release (-O3)
 
-Both rows come from the same run:
+Middle value of three runs, both books measured in the same runs:
 
 | Implementation | Throughput | p50 | p99 | p99.9 | Allocations per message |
 | --- | --- | --- | --- | --- | --- |
-| Reference (`std::map` + `std::list`) | TBD | TBD | TBD | TBD | 1.08 |
-| Optimised | TBD | TBD | TBD | TBD | 0 |
+| Reference (`std::map` + `std::list`) | 11.1 M msgs/sec | 109 ns | 301 ns | 475 ns | 1.08 |
+| Optimised | 27.9 M msgs/sec | 66 ns | 174 ns | 317 ns | 0 |
 
-How much each step bought (optimised ÷ reference, from the same run each time):
+How much each step bought. Each step's commit was rebuilt and run three times on the same day, and each cell is the middle of the three optimised ÷ reference ratios (so the last row can differ slightly from dividing the table above):
 
 | Step | Throughput | p50 | p99 | p99.9 | Allocations per message |
 | --- | --- | --- | --- | --- | --- |
-| Starting point: straight copy of the reference | 0.98x | 0.99x | 0.97x | 0.94x | 1.08 |
-| 1. Pooled orders, index-linked queues | 1.09x | 1.07x | 1.03x | 1.05x | 0.55 |
-| 2. Flat price levels | 1.56x | 1.32x | 1.02x | 1.02x | 0.54 |
-| 3. Flat id index, level totals | TBD | TBD | TBD | TBD | 0 |
+| Starting point: straight copy of the reference | 0.99x | 1.00x | 1.00x | 0.98x | 1.08 |
+| 1. Pooled orders, index-linked queues | 1.13x | 1.08x | 1.07x | 1.11x | 0.55 |
+| 2. Flat price levels | 1.59x | 1.34x | 1.12x | 1.13x | 0.54 |
+| 3. Flat id index, level totals | 2.56x | 1.65x | 1.65x | 1.41x | 0 |
 
-The copy row shows the noise: identical code measured within a few percent of itself. Step 1 halved the allocations but most of the cost was elsewhere. Step 2 sped up the typical operation but not the tail. Step 3 removed the last per-order allocation, and that's when p99 and p99.9 moved too.
+The copy row shows the noise: identical code measured within a few percent of itself. Step 1 halved the allocations, but most of the cost was elsewhere. Step 2 sped up the typical operation a lot more than the tail, and made market orders about 15% slower at p50. Step 3 removed the last per-order allocation, and that's when p99 and p99.9 moved properly; market orders ended up faster than the reference too (103 to 88 ns at p50). The p99.9 figures vary the most between runs (from 1.38x to 1.74x across the step 3 runs), which is why each one is repeated.
 
 ## Roadmap
 
