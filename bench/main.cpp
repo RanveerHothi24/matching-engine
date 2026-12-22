@@ -5,12 +5,33 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "lob/fast_order_book.hpp"
 #include "lob/order_book.hpp"
 #include "order_flow.hpp"
+
+// Every heap allocation in this program goes through here, so I can count how many
+// the books make per message. Only affects lob_bench, not the library or the tests.
+std::uint64_t g_allocations = 0;
+
+void* operator new(std::size_t size) {
+    ++g_allocations;
+    if (void* p = std::malloc(size == 0 ? 1 : size)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
 
 namespace {
 
@@ -99,6 +120,7 @@ struct Results {
     lob::Quantity volume = 0;
     std::size_t restingAtEnd = 0;
     std::uint64_t unknownIds = 0;
+    std::array<double, 5> allocsPerMessage{}; // limit, market, cancel, modify, all
 };
 
 template <typename Book> Results run(const std::vector<bench::Message>& flow, std::size_t warmup) {
@@ -114,6 +136,33 @@ template <typename Book> Results run(const std::vector<bench::Message>& flow, st
         }
         const auto end = Clock::now();
         r.bestSeconds = std::min(r.bestSeconds, static_cast<double>(nanosSince(start, end)) / 1e9);
+    }
+
+    // allocations: one more pass, counting heap allocations per message after the warm-up
+    {
+        CountingHandler handler;
+        Book book(handler);
+        std::array<std::uint64_t, 4> allocs{};
+        std::array<std::uint64_t, 4> counted{};
+        for (std::size_t i = 0; i < flow.size(); ++i) {
+            const std::uint64_t before = g_allocations;
+            apply(book, flow[i]);
+            if (i >= warmup) {
+                const auto type = static_cast<std::size_t>(flow[i].type);
+                allocs[type] += g_allocations - before;
+                ++counted[type];
+            }
+        }
+        std::uint64_t totalAllocs = 0;
+        std::uint64_t totalCounted = 0;
+        for (std::size_t t = 0; t < 4; ++t) {
+            r.allocsPerMessage[t] =
+                counted[t] ? static_cast<double>(allocs[t]) / static_cast<double>(counted[t]) : 0;
+            totalAllocs += allocs[t];
+            totalCounted += counted[t];
+        }
+        r.allocsPerMessage[4] =
+            totalCounted ? static_cast<double>(totalAllocs) / static_cast<double>(totalCounted) : 0;
     }
 
     // latency: fresh book each time, every message after the warm-up timed
@@ -179,6 +228,10 @@ void print(const char* name, const Results& r, std::size_t messages) {
     std::printf("book at end  %zu resting orders\n", r.restingAtEnd);
     std::printf("stale ids    %llu cancels/modifies hit an order that had already filled\n",
                 static_cast<unsigned long long>(r.unknownIds));
+    std::printf(
+        "allocations  %.2f per message (limit %.2f, market %.2f, cancel %.2f, modify %.2f)\n",
+        r.allocsPerMessage[4], r.allocsPerMessage[0], r.allocsPerMessage[1], r.allocsPerMessage[2],
+        r.allocsPerMessage[3]);
     std::printf("throughput   %.2f million msgs/sec (best of %d)\n\n",
                 static_cast<double>(messages) / r.bestSeconds / 1e6, kRuns);
 
@@ -252,6 +305,8 @@ int main(int argc, char** argv) {
         std::printf("p50          %.2fx\n", ratio(a.p50, b.p50));
         std::printf("p99          %.2fx\n", ratio(a.p99, b.p99));
         std::printf("p99.9        %.2fx\n", ratio(a.p999, b.p999));
+        std::printf("allocations  %.2f -> %.2f per message\n", ref.allocsPerMessage[4],
+                    fast.allocsPerMessage[4]);
     }
     return 0;
 }

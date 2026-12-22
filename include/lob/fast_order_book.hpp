@@ -1,8 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
-#include <list>
+#include <limits>
 #include <map>
 #include <optional>
 #include <unordered_map>
@@ -14,8 +15,9 @@
 namespace lob {
 
 // Optimised book for M3. Same rules and interface as OrderBook, checked against it
-// by the typed tests and tests/differential_test.cpp. Starts as a straight copy and
-// gets its internals swapped out one step at a time.
+// by the typed tests and tests/differential_test.cpp. Started as a straight copy and
+// gets its internals swapped out one step at a time:
+//   1. orders live in a pool and each level's queue is linked by index (no std::list)
 //
 // Single-instrument limit order book, price-time priority.
 //
@@ -61,24 +63,37 @@ public:
     std::vector<LevelInfo> depth(Side side, std::size_t maxLevels) const;
 
 private:
+    // Position of an order in pool_. Indices stay valid when the pool grows, pointers wouldn't.
+    using Index = std::uint32_t;
+    static constexpr Index kNone = std::numeric_limits<Index>::max();
+
     struct Order {
         OrderId id;
-        Side side;
         Price price;
         Quantity quantity; // open (unfilled) quantity
+        Index prev;        // neighbours in the level's queue, or kNone
+        Index next;        // also links the free list when the slot is unused
+        Side side;
     };
 
-    // All orders at one price, oldest at the front.
-    using OrderList = std::list<Order>;
+    // A price level is just the two ends of its queue; the orders live in pool_.
+    struct Level {
+        Index head = kNone; // oldest, fills first
+        Index tail = kNone; // newest
+    };
 
     EventHandler& handler_;
 
-    // Bids sorted high to low, asks low to high, so begin() is always the best price.
-    std::map<Price, OrderList, std::greater<Price>> bids_;
-    std::map<Price, OrderList> asks_;
+    // Every order slot, live or free. Freed slots get reused, so no allocation per order.
+    std::vector<Order> pool_;
+    Index freeHead_ = kNone;
 
-    // Every open order by id, pointing at where it sits inside its level.
-    std::unordered_map<OrderId, OrderList::iterator> orders_;
+    // Bids sorted high to low, asks low to high, so begin() is always the best price.
+    std::map<Price, Level, std::greater<Price>> bids_;
+    std::map<Price, Level> asks_;
+
+    // Every open order by id -> its slot in pool_.
+    std::unordered_map<OrderId, Index> orders_;
 
     Result validate(OrderId id, Quantity quantity) const;
     Quantity matchIncoming(OrderId id, Side side, std::optional<Price> limit, Quantity quantity);
@@ -88,7 +103,13 @@ private:
                    Quantity remaining);
 
     void rest(OrderId id, Side side, Price price, Quantity quantity);
-    static Quantity levelQuantity(const OrderList& level);
+
+    Index allocate();
+    void release(Index index);
+    void pushBack(Level& level, Index index);
+    void unlink(Level& level, Index index);
+    Quantity levelQuantity(const Level& level) const;
+    std::size_t levelSize(const Level& level) const;
 };
 
 } // namespace lob

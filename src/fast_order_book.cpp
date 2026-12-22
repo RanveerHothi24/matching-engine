@@ -4,7 +4,16 @@
 
 namespace lob {
 
-FastOrderBook::FastOrderBook(EventHandler& handler) : handler_(handler) {}
+namespace {
+
+// room for this many resting orders before the pool has to grow
+constexpr std::size_t kInitialSlots = 16'384;
+
+} // namespace
+
+FastOrderBook::FastOrderBook(EventHandler& handler) : handler_(handler) {
+    pool_.reserve(kInitialSlots);
+}
 
 Result FastOrderBook::addLimit(OrderId id, Side side, Price price, Quantity quantity,
                                TimeInForce tif) {
@@ -36,23 +45,24 @@ Result FastOrderBook::cancel(OrderId id) {
         return Result::UnknownOrderId;
     }
 
-    OrderList::iterator orderIt = found->second;
-    const Price price = orderIt->price; // read before erasing, orderIt is dead after
+    const Index index = found->second;
+    const Order& order = pool_[index];
 
     auto removeFrom = [&](auto& levels) {
-        auto levelIt = levels.find(price);
-        levelIt->second.erase(orderIt);
-        if (levelIt->second.empty()) {
+        auto levelIt = levels.find(order.price);
+        unlink(levelIt->second, index);
+        if (levelIt->second.head == kNone) {
             levels.erase(levelIt);
         }
     };
 
-    if (orderIt->side == Side::Buy) {
+    if (order.side == Side::Buy) {
         removeFrom(bids_);
     } else {
         removeFrom(asks_);
     }
     orders_.erase(found);
+    release(index); // last, order is a stale slot after this
     return Result::Ok;
 }
 
@@ -65,7 +75,7 @@ Result FastOrderBook::modify(OrderId id, Price newPrice, Quantity newQuantity) {
         return Result::InvalidQuantity;
     }
 
-    Order& order = *found->second;
+    Order& order = pool_[found->second];
 
     // same price and not bigger: change in place, keeps queue position
     if (newPrice == order.price && newQuantity <= order.quantity) {
@@ -74,7 +84,7 @@ Result FastOrderBook::modify(OrderId id, Price newPrice, Quantity newQuantity) {
     }
 
     // anything else goes to the back of the queue
-    const Side side = order.side; // copy, cancel() destroys order
+    const Side side = order.side; // copy, cancel() frees the slot and addLimit() can grow the pool
     cancel(id);
     return addLimit(id, side, newPrice, newQuantity);
 }
@@ -112,9 +122,10 @@ Quantity FastOrderBook::match(Levels& levels, OrderId takerId, Side takerSide,
             }
         }
 
-        OrderList& level = levelIt->second;
-        while (remaining > 0 && !level.empty()) {
-            Order& maker = level.front();
+        Level& level = levelIt->second;
+        while (remaining > 0 && level.head != kNone) {
+            const Index makerIndex = level.head;
+            Order& maker = pool_[makerIndex];
             const Quantity fill = std::min(remaining, maker.quantity);
 
             handler_.onTrade(Trade{maker.id, takerId, takerSide, levelPrice, fill});
@@ -122,12 +133,13 @@ Quantity FastOrderBook::match(Levels& levels, OrderId takerId, Side takerSide,
             maker.quantity -= fill;
 
             if (maker.quantity == 0) {
-                orders_.erase(maker.id); // before pop_front, maker dangles after
-                level.pop_front();
+                orders_.erase(maker.id);
+                unlink(level, makerIndex);
+                release(makerIndex); // maker is a stale slot after this
             }
         }
 
-        if (level.empty()) {
+        if (level.head == kNone) {
             levels.erase(levelIt);
         }
     }
@@ -135,17 +147,75 @@ Quantity FastOrderBook::match(Levels& levels, OrderId takerId, Side takerSide,
 }
 
 void FastOrderBook::rest(OrderId id, Side side, Price price, Quantity quantity) {
-    OrderList& level = (side == Side::Buy) ? bids_[price] : asks_[price];
-    level.push_back(Order{id, side, price, quantity});
-    orders_[id] = std::prev(level.end());
+    const Index index = allocate(); // can grow pool_, so no references into it before this
+
+    Order& order = pool_[index];
+    order.id = id;
+    order.price = price;
+    order.quantity = quantity;
+    order.side = side;
+
+    Level& level = (side == Side::Buy) ? bids_[price] : asks_[price];
+    pushBack(level, index);
+    orders_[id] = index;
 }
 
-Quantity FastOrderBook::levelQuantity(const OrderList& level) {
+FastOrderBook::Index FastOrderBook::allocate() {
+    if (freeHead_ != kNone) {
+        const Index index = freeHead_;
+        freeHead_ = pool_[index].next;
+        return index;
+    }
+    // every slot's in use, so grow; rare once the book has warmed up
+    pool_.push_back(Order{});
+    return static_cast<Index>(pool_.size() - 1);
+}
+
+void FastOrderBook::release(Index index) {
+    pool_[index].next = freeHead_;
+    freeHead_ = index;
+}
+
+void FastOrderBook::pushBack(Level& level, Index index) {
+    Order& order = pool_[index];
+    order.prev = level.tail;
+    order.next = kNone;
+    if (level.tail != kNone) {
+        pool_[level.tail].next = index;
+    } else {
+        level.head = index;
+    }
+    level.tail = index;
+}
+
+void FastOrderBook::unlink(Level& level, Index index) {
+    const Order& order = pool_[index];
+    if (order.prev != kNone) {
+        pool_[order.prev].next = order.next;
+    } else {
+        level.head = order.next;
+    }
+    if (order.next != kNone) {
+        pool_[order.next].prev = order.prev;
+    } else {
+        level.tail = order.prev;
+    }
+}
+
+Quantity FastOrderBook::levelQuantity(const Level& level) const {
     Quantity total = 0;
-    for (const Order& order : level) {
-        total += order.quantity;
+    for (Index i = level.head; i != kNone; i = pool_[i].next) {
+        total += pool_[i].quantity;
     }
     return total;
+}
+
+std::size_t FastOrderBook::levelSize(const Level& level) const {
+    std::size_t count = 0;
+    for (Index i = level.head; i != kNone; i = pool_[i].next) {
+        ++count;
+    }
+    return count;
 }
 
 std::optional<Price> FastOrderBook::bestBid() const {
@@ -163,7 +233,7 @@ std::optional<Price> FastOrderBook::bestAsk() const {
 }
 
 Quantity FastOrderBook::volumeAt(Side side, Price price) const {
-    auto volumeIn = [price](const auto& levels) -> Quantity {
+    auto volumeIn = [&](const auto& levels) -> Quantity {
         auto it = levels.find(price);
         if (it == levels.end()) {
             return 0;
@@ -178,7 +248,7 @@ std::optional<Quantity> FastOrderBook::openQuantity(OrderId id) const {
     if (it == orders_.end()) {
         return std::nullopt;
     }
-    return it->second->quantity;
+    return pool_[it->second].quantity;
 }
 
 std::size_t FastOrderBook::orderCount() const {
@@ -192,7 +262,7 @@ std::vector<LevelInfo> FastOrderBook::depth(Side side, std::size_t maxLevels) co
             if (result.size() == maxLevels) {
                 break;
             }
-            result.push_back(LevelInfo{price, levelQuantity(level), level.size()});
+            result.push_back(LevelInfo{price, levelQuantity(level), levelSize(level)});
         }
     };
     if (side == Side::Buy) {
