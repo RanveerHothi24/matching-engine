@@ -52,7 +52,7 @@ if(LOB_BUILD_TESTS)
         FetchContent_MakeAvailable(googletest)
     endif()
 
-    add_executable(lob_tests tests/order_book_test.cpp tests/differential_test.cpp)
+    add_executable(lob_tests tests/order_book_test.cpp tests/differential_test.cpp tests/id_index_test.cpp)
     target_link_libraries(lob_tests PRIVATE lob::lob GTest::gtest_main)
     lob_set_warnings(lob_tests)
 

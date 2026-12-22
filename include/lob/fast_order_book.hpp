@@ -7,10 +7,10 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
 #include "lob/event_handler.hpp"
+#include "lob/id_index.hpp"
 #include "lob/types.hpp"
 
 namespace lob {
@@ -20,6 +20,8 @@ namespace lob {
 // gets its internals swapped out one step at a time:
 //   1. orders live in a pool and each level's queue is linked by index (no std::list)
 //   2. levels near the action live in flat arrays indexed by price (no std::map search)
+//   3. ids are found through a flat open-addressing table (no std::unordered_map), and
+//      each level keeps its own totals, so nothing allocates per message once warmed up
 //
 // Single-instrument limit order book, price-time priority.
 //
@@ -78,10 +80,12 @@ private:
         Side side;
     };
 
-    // A price level is just the two ends of its queue; the orders live in pool_.
+    // A price level: the two ends of its queue plus running totals. The orders live in pool_.
     struct Level {
         Index head = kNone; // oldest, fills first
         Index tail = kNone; // newest
+        std::uint32_t count = 0;
+        Quantity total = 0; // open quantity across the level, kept up to date as orders change
     };
 
     // Ticks covered by the flat level arrays, recentred whenever the book is empty.
@@ -117,7 +121,7 @@ private:
     std::map<Price, Level> farAsks_;
 
     // Every open order by id -> its slot in pool_.
-    std::unordered_map<OrderId, Index> orders_;
+    detail::IdIndex orders_;
 
     Result validate(OrderId id, Quantity quantity) const;
     Quantity match(OrderId takerId, Side takerSide, std::optional<Price> limit, Quantity remaining);
@@ -140,8 +144,6 @@ private:
     void release(Index index);
     void pushBack(Level& level, Index index);
     void unlink(Level& level, Index index);
-    Quantity levelQuantity(const Level& level) const;
-    std::size_t levelSize(const Level& level) const;
 };
 
 } // namespace lob

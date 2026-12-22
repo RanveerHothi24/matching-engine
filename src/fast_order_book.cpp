@@ -82,12 +82,11 @@ Result FastOrderBook::addMarket(OrderId id, Side side, Quantity quantity) {
 }
 
 Result FastOrderBook::cancel(OrderId id) {
-    auto found = orders_.find(id);
-    if (found == orders_.end()) {
+    const Index index = orders_.find(id);
+    if (index == detail::IdIndex::kEmpty) {
         return Result::UnknownOrderId;
     }
 
-    const Index index = found->second;
     const Side side = pool_[index].side;
     const Price price = pool_[index].price;
 
@@ -95,24 +94,25 @@ Result FastOrderBook::cancel(OrderId id) {
     unlink(level, index);
     removeIfEmpty(side, price, level);
 
-    orders_.erase(found);
+    orders_.erase(id);
     release(index); // last, the slot can be reused after this
     return Result::Ok;
 }
 
 Result FastOrderBook::modify(OrderId id, Price newPrice, Quantity newQuantity) {
-    auto found = orders_.find(id);
-    if (found == orders_.end()) {
+    const Index index = orders_.find(id);
+    if (index == detail::IdIndex::kEmpty) {
         return Result::UnknownOrderId;
     }
     if (newQuantity == 0) {
         return Result::InvalidQuantity;
     }
 
-    Order& order = pool_[found->second];
+    Order& order = pool_[index];
 
     // same price and not bigger: change in place, keeps queue position
     if (newPrice == order.price && newQuantity <= order.quantity) {
+        levelAt(order.side, order.price).total -= order.quantity - newQuantity;
         order.quantity = newQuantity;
         return Result::Ok;
     }
@@ -161,6 +161,7 @@ Quantity FastOrderBook::match(OrderId takerId, Side takerSide, std::optional<Pri
             handler_.onTrade(Trade{maker.id, takerId, takerSide, levelPrice, fill});
             remaining -= fill;
             maker.quantity -= fill;
+            level.total -= fill;
 
             if (maker.quantity == 0) {
                 orders_.erase(maker.id);
@@ -197,7 +198,7 @@ void FastOrderBook::rest(OrderId id, Side side, Price price, Quantity quantity) 
         Level& level = side == Side::Buy ? farBids_[price] : farAsks_[price];
         pushBack(level, index);
     }
-    orders_[id] = index;
+    orders_.insert(id, index);
 }
 
 bool FastOrderBook::inWindow(Price price) const {
@@ -319,6 +320,8 @@ void FastOrderBook::pushBack(Level& level, Index index) {
     Order& order = pool_[index];
     order.prev = level.tail;
     order.next = kNone;
+    ++level.count;
+    level.total += order.quantity;
     if (level.tail != kNone) {
         pool_[level.tail].next = index;
     } else {
@@ -329,6 +332,8 @@ void FastOrderBook::pushBack(Level& level, Index index) {
 
 void FastOrderBook::unlink(Level& level, Index index) {
     const Order& order = pool_[index];
+    --level.count;
+    level.total -= order.quantity;
     if (order.prev != kNone) {
         pool_[order.prev].next = order.next;
     } else {
@@ -339,22 +344,6 @@ void FastOrderBook::unlink(Level& level, Index index) {
     } else {
         level.tail = order.prev;
     }
-}
-
-Quantity FastOrderBook::levelQuantity(const Level& level) const {
-    Quantity total = 0;
-    for (Index i = level.head; i != kNone; i = pool_[i].next) {
-        total += pool_[i].quantity;
-    }
-    return total;
-}
-
-std::size_t FastOrderBook::levelSize(const Level& level) const {
-    std::size_t count = 0;
-    for (Index i = level.head; i != kNone; i = pool_[i].next) {
-        ++count;
-    }
-    return count;
 }
 
 std::optional<Price> FastOrderBook::bestBid() const {
@@ -381,15 +370,15 @@ std::optional<Price> FastOrderBook::bestAsk() const {
 
 Quantity FastOrderBook::volumeAt(Side side, Price price) const {
     const Level* level = findLevel(side, price);
-    return level ? levelQuantity(*level) : 0;
+    return level ? level->total : 0;
 }
 
 std::optional<Quantity> FastOrderBook::openQuantity(OrderId id) const {
-    auto it = orders_.find(id);
-    if (it == orders_.end()) {
+    const Index index = orders_.find(id);
+    if (index == detail::IdIndex::kEmpty) {
         return std::nullopt;
     }
-    return pool_[it->second].quantity;
+    return pool_[index].quantity;
 }
 
 std::size_t FastOrderBook::orderCount() const {
@@ -416,11 +405,10 @@ std::vector<LevelInfo> FastOrderBook::depth(Side side, std::size_t maxLevels) co
                 haveSlot && (!haveFar || (buy ? slotPrice > it->first : slotPrice < it->first));
             if (slotFirst) {
                 const Level& level = w.levels[static_cast<std::size_t>(slot)];
-                result.push_back(LevelInfo{slotPrice, levelQuantity(level), levelSize(level)});
+                result.push_back(LevelInfo{slotPrice, level.total, level.count});
                 slot = buy ? highestAtOrBelow(w.used, slot - 1) : lowestAtOrAbove(w.used, slot + 1);
             } else {
-                result.push_back(
-                    LevelInfo{it->first, levelQuantity(it->second), levelSize(it->second)});
+                result.push_back(LevelInfo{it->first, it->second.total, it->second.count});
                 ++it;
             }
         }
