@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -18,6 +19,7 @@ namespace lob {
 // by the typed tests and tests/differential_test.cpp. Started as a straight copy and
 // gets its internals swapped out one step at a time:
 //   1. orders live in a pool and each level's queue is linked by index (no std::list)
+//   2. levels near the action live in flat arrays indexed by price (no std::map search)
 //
 // Single-instrument limit order book, price-time priority.
 //
@@ -82,28 +84,58 @@ private:
         Index tail = kNone; // newest
     };
 
+    // Ticks covered by the flat level arrays, recentred whenever the book is empty.
+    static constexpr std::size_t kWindow = 4096;
+    static constexpr int kNoLevel = -1;
+    using Bits = std::array<std::uint64_t, kWindow / 64>;
+
+    // One side's flat levels: slot i is the level at price base_ + i.
+    struct Window {
+        std::vector<Level> levels = std::vector<Level>(kWindow);
+        Bits used{};         // bit i set = levels[i] has orders
+        int best = kNoLevel; // slot of the best level: highest bid, lowest ask
+    };
+
+    // The best level on a side, wherever it lives.
+    struct LevelRef {
+        Level* level;
+        Price price;
+    };
+
     EventHandler& handler_;
 
     // Every order slot, live or free. Freed slots get reused, so no allocation per order.
     std::vector<Order> pool_;
     Index freeHead_ = kNone;
 
-    // Bids sorted high to low, asks low to high, so begin() is always the best price.
-    std::map<Price, Level, std::greater<Price>> bids_;
-    std::map<Price, Level> asks_;
+    Price base_ = 0; // price of slot 0 in both windows
+    Window bids_;
+    Window asks_;
+
+    // Prices outside the window. Rare, so a map is fine here.
+    std::map<Price, Level, std::greater<Price>> farBids_;
+    std::map<Price, Level> farAsks_;
 
     // Every open order by id -> its slot in pool_.
     std::unordered_map<OrderId, Index> orders_;
 
     Result validate(OrderId id, Quantity quantity) const;
-    Quantity matchIncoming(OrderId id, Side side, std::optional<Price> limit, Quantity quantity);
-
-    template <typename Levels>
-    Quantity match(Levels& levels, OrderId takerId, Side takerSide, std::optional<Price> limit,
-                   Quantity remaining);
-
+    Quantity match(OrderId takerId, Side takerSide, std::optional<Price> limit, Quantity remaining);
     void rest(OrderId id, Side side, Price price, Quantity quantity);
 
+    // levels
+    bool inWindow(Price price) const;
+    int slotOf(Price price) const;
+    void recentre(Price price);
+    Window& window(Side side);
+    const Window& window(Side side) const;
+    std::optional<LevelRef> bestLevel(Side side);
+    Level& levelAt(Side side, Price price); // the level must exist
+    const Level* findLevel(Side side, Price price) const;
+    void markUsed(Side side, int slot);
+    void removeIfEmpty(Side side, Price price, const Level& level);
+
+    // orders and queues
     Index allocate();
     void release(Index index);
     void pushBack(Level& level, Index index);

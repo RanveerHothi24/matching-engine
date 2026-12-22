@@ -199,4 +199,72 @@ TEST_P(DifferentialTest, FastBookMatchesReference) {
 // 4 x 250k = a million messages, each seed shows up as its own test
 INSTANTIATE_TEST_SUITE_P(Seeds, DifferentialTest, ::testing::Values(1u, 2u, 3u, 4u));
 
+// Orders at every price within 4,200 ticks of the first one, so if a book treats some range
+// of prices specially (an array window, say) both edges and one past each edge get hit.
+TEST(DifferentialEdges, EveryPriceNearTheFirstOrder) {
+    Recorder refTrades;
+    Recorder fastTrades;
+    lob::OrderBook ref(refTrades);
+    lob::FastOrderBook fast(fastTrades);
+    OrderId nextId = 1;
+    std::size_t step = 0;
+    constexpr Price reach = 4'200;
+    constexpr auto all = std::numeric_limits<std::size_t>::max();
+    constexpr auto gtc = TimeInForce::GoodTillCancel;
+
+    auto send = [&](const Op& op) {
+        refTrades.trades.clear();
+        fastTrades.trades.clear();
+        const Result refResult = apply(ref, op);
+        const Result fastResult = apply(fast, op);
+        const std::string where = describe(0, step++, op);
+        ASSERT_EQ(fastResult, refResult) << where;
+        ASSERT_EQ(fastTrades.trades, refTrades.trades) << where;
+        ASSERT_EQ(fast.bestBid(), ref.bestBid()) << where;
+        ASSERT_EQ(fast.bestAsk(), ref.bestAsk()) << where;
+        ASSERT_EQ(fast.orderCount(), ref.orderCount()) << where;
+    };
+    auto sameDepth = [&] {
+        ASSERT_EQ(fast.depth(Side::Buy, all), ref.depth(Side::Buy, all)) << "after step " << step;
+        ASSERT_EQ(fast.depth(Side::Sell, all), ref.depth(Side::Sell, all)) << "after step " << step;
+    };
+
+    // 1. bids at every price from 10,000 down 4,200 ticks, asks at every price 4,200 up
+    constexpr Price anchor = 10'000;
+    ASSERT_NO_FATAL_FAILURE(send({Kind::Limit, nextId++, Side::Buy, anchor, 1, gtc}));
+    for (Price k = 1; k <= reach; ++k) {
+        ASSERT_NO_FATAL_FAILURE(send({Kind::Limit, nextId++, Side::Buy, anchor - k, 1, gtc}));
+        ASSERT_NO_FATAL_FAILURE(send({Kind::Limit, nextId++, Side::Sell, anchor + k, 1, gtc}));
+    }
+    ASSERT_NO_FATAL_FAILURE(sameDepth());
+
+    // 2. cancel every other order, leaving gaps everywhere
+    for (OrderId id = 2; id < nextId; id += 2) {
+        ASSERT_NO_FATAL_FAILURE(send({Kind::Cancel, id, Side::Buy, 0, 0, gtc}));
+    }
+    ASSERT_NO_FATAL_FAILURE(sameDepth());
+
+    // 3. sweep both sides with market orders, so the best price walks every level
+    ASSERT_NO_FATAL_FAILURE(send({Kind::Market, nextId++, Side::Sell, 0, 100'000, gtc}));
+    ASSERT_NO_FATAL_FAILURE(send({Kind::Market, nextId++, Side::Buy, 0, 100'000, gtc}));
+    ASSERT_EQ(ref.orderCount(), 0u);
+
+    // 4. empty again, so start somewhere else; asks either side of a bid, then move
+    //    each ask to the mirror price, crossing the edges both ways (some trade)
+    constexpr Price anchor2 = 500'000;
+    ASSERT_NO_FATAL_FAILURE(send({Kind::Limit, nextId++, Side::Buy, anchor2, 50, gtc}));
+    const OrderId firstAsk = nextId;
+    for (Price k = 1; k <= reach; ++k) {
+        ASSERT_NO_FATAL_FAILURE(send({Kind::Limit, nextId++, Side::Sell, anchor2 + k, 2, gtc}));
+    }
+    for (Price k = 1; k <= reach; ++k) {
+        const OrderId id = firstAsk + static_cast<OrderId>(k - 1);
+        ASSERT_NO_FATAL_FAILURE(
+            send({Kind::Modify, id, Side::Sell, anchor2 + reach + 1 - k, 2, gtc}));
+    }
+    ASSERT_NO_FATAL_FAILURE(sameDepth());
+    ASSERT_NO_FATAL_FAILURE(send({Kind::Market, nextId++, Side::Buy, 0, 100'000, gtc}));
+    ASSERT_NO_FATAL_FAILURE(sameDepth());
+}
+
 } // namespace

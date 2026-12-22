@@ -37,7 +37,7 @@ CI builds and tests every push with GCC and Clang, in Debug (with sanitizers) an
 There are two kinds of test:
 
 - **Behaviour tests** (`tests/order_book_test.cpp`): 30 hand-written cases covering matching, priority, market and IOC orders, cancel, modify and rejections. They're typed, so every book implementation runs all of them.
-- **Differential test** (`tests/differential_test.cpp`): 1,000,000 random messages (4 seeds of 250,000) through the reference book and the optimised book, comparing results, trades and book state after every message and failing on the first difference. The messages include duplicate and unknown ids, zero quantities, far-away prices, and phases where the book drains to empty and fills back up to around 500 orders.
+- **Differential test** (`tests/differential_test.cpp`): 1,000,000 random messages (4 seeds of 250,000) through the reference book and the optimised book, comparing results, trades and book state after every message and failing on the first difference. The messages include duplicate and unknown ids, zero quantities, far-away prices, and phases where the book drains to empty and fills back up to around 500 orders. A second differential test places orders at every price within 4,200 ticks of the first one, then cancels, sweeps and moves them, so any range of prices a book treats specially gets both of its edges tested.
 
 ## Design
 
